@@ -75,8 +75,9 @@ export const MarkdownFileBaseContext = createContext<MarkdownFileBaseValue | nul
 // remarkGfm → remarkRepairTables adjacency is preserved; position in the array
 // does not affect parsing, which happens once before any transformer runs.
 // remarkNonHttpsAutolink must run BEFORE remarkStripCjkAutolink so that the
-// CJK strip plugin sees the new link nodes and can trim trailing CJK punctuation
-// from them. Both must come before remarkMath (to avoid treating TeX as URI).
+// CJK strip plugin sees the new link nodes and can trim them at the first
+// CJK prose boundary (punctuation, quotes, opening brackets). Both must come
+// before remarkMath (to avoid treating TeX as URI).
 // remarkSessionPathLinks turns bare /sessions/<id> citations into links.
 // remarkFilePathLinks runs last to convert file paths → links after all other
 // transforms have settled.
