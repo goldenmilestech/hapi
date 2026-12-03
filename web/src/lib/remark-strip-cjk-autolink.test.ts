@@ -102,6 +102,95 @@ describe('remarkStripCjkAutolink', () => {
         expect(paragraph.children[2].value).toBe('。）')
     })
 
+    it('cuts the link before CJK punctuation that starts prose', () => {
+        const tree = makeAutolink('https://github.com/farfarfar-away/frontend-dp/pull/1417，base rc')
+        transform(tree)
+
+        const paragraph = tree.children[0]
+        const link = paragraph.children[1]
+        expect(link.url).toBe('https://github.com/farfarfar-away/frontend-dp/pull/1417')
+        expect(link.children![0].value).toBe('https://github.com/farfarfar-away/frontend-dp/pull/1417')
+        expect(paragraph.children[2].value).toBe('，base rc')
+    })
+
+    it('cuts the link before an unbalanced opening fullwidth paren', () => {
+        // Regression: GFM swallows `（base` into the URL when Chinese prose is
+        // glued to the end of a link, so the anchor opened a broken href.
+        const tree = makeAutolink(
+            'https://github.com/farfarfar-away/frontend-dp/pull/1417（base rc，当前 MERGEABLE，3 个检查在跑）'
+        )
+        transform(tree)
+
+        const paragraph = tree.children[0]
+        const link = paragraph.children[1]
+        expect(link.url).toBe('https://github.com/farfarfar-away/frontend-dp/pull/1417')
+        expect(link.children![0].value).toBe('https://github.com/farfarfar-away/frontend-dp/pull/1417')
+        expect(paragraph.children[2].value).toBe('（base rc，当前 MERGEABLE，3 个检查在跑）')
+    })
+
+    it('cuts the link before an unbalanced opening ASCII paren', () => {
+        const tree = makeAutolink('https://example.com/1417(base rc')
+        transform(tree)
+
+        const paragraph = tree.children[0]
+        expect(paragraph.children[1].url).toBe('https://example.com/1417')
+        expect(paragraph.children[2].value).toBe('(base rc')
+    })
+
+    it('cuts the link before a CJK opening bracket even when balanced', () => {
+        // Chinese prose glues parentheticals straight onto links; the bracket
+        // pair is part of the sentence, not of the URL.
+        const tree = makeAutolink('https://example.com/path（已合并，见评论）')
+        transform(tree)
+
+        const paragraph = tree.children[0]
+        expect(paragraph.children[1].url).toBe('https://example.com/path')
+        expect(paragraph.children[2].value).toBe('（已合并，见评论）')
+    })
+
+    it('keeps balanced ASCII parens inside the URL', () => {
+        const tree = makeAutolink('https://en.wikipedia.org/wiki/Foo_(bar)')
+        transform(tree)
+
+        const paragraph = tree.children[0]
+        expect(paragraph.children[1].url).toBe('https://en.wikipedia.org/wiki/Foo_(bar)')
+        expect(paragraph.children.length).toBe(2)
+    })
+
+    it('strips a closing quote that prose wraps around the URL', () => {
+        const tree = makeAutolink('https://example.com/path”')
+        transform(tree)
+
+        const paragraph = tree.children[0]
+        expect(paragraph.children[1].url).toBe('https://example.com/path')
+        expect(paragraph.children[2].value).toBe('”')
+    })
+
+    it('trims www autolinks whose URL carries the http:// prefix', () => {
+        const text = 'www.example.com/a，后续'
+        const tree = {
+            type: 'root',
+            children: [
+                {
+                    type: 'paragraph',
+                    children: [
+                        {
+                            type: 'link',
+                            url: `http://${text}`,
+                            children: [{ type: 'text', value: text }]
+                        }
+                    ]
+                }
+            ]
+        }
+        transform(tree)
+
+        const paragraph = tree.children[0]
+        expect(paragraph.children[0].url).toBe('http://www.example.com/a')
+        expect(paragraph.children[0].children![0].value).toBe('www.example.com/a')
+        expect((paragraph.children[1] as { value?: string }).value).toBe('，后续')
+    })
+
     it('does not modify explicit markdown links', () => {
         // Explicit markdown link: [click here](https://example.com/path）)
         // The link text differs from the URL, so it's not an autolink
