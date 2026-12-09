@@ -14,7 +14,7 @@ import {
 function fakeHttp(requestResponse: { status: number; data: unknown }) {
     return {
         post: vi.fn(async () => ({ status: 200, data: { token: 'jwt-token' } })),
-        request: vi.fn(async () => requestResponse)
+        request: vi.fn(async (_config: Record<string, unknown>) => requestResponse)
     }
 }
 
@@ -103,6 +103,13 @@ describe('Feishu send CLI client', () => {
                 url: 'http://hub.local/api/sessions/session-1/feishu/files',
                 data: expect.any(FormData)
             }))
+            // A JSON content type makes axios serialize FormData to JSON and
+            // the hub rejects the upload as invalid form data.
+            const uploadCall = http.request.mock.calls[0]?.[0] as unknown as {
+                headers?: Record<string, string>
+            } | undefined
+            expect(uploadCall?.headers?.['Content-Type']).toBeUndefined()
+            expect(uploadCall?.headers?.Authorization).toBe('Bearer jwt-token')
         } finally {
             await rm(dir, { recursive: true, force: true })
         }

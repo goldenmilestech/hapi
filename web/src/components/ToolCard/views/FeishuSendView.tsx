@@ -9,6 +9,26 @@ function readString(input: unknown, key: string): string | null {
     return typeof value === 'string' && value.trim() ? value : null
 }
 
+function readFile(input: unknown): { fileName: string; size: number } | null {
+    if (!isObject(input) || !isObject(input.file)) return null
+    const fileName = readString(input.file, 'fileName')
+    const size = input.file.size
+    if (!fileName || typeof size !== 'number' || !Number.isFinite(size)) return null
+    return { fileName, size }
+}
+
+function formatFileSize(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`
+    const units = ['KB', 'MB', 'GB']
+    let value = bytes / 1024
+    let index = 0
+    while (value >= 1024 && index < units.length - 1) {
+        value /= 1024
+        index += 1
+    }
+    return `${value.toFixed(1)} ${units[index]}`
+}
+
 function MetaPill(props: { label: string; value: string }) {
     return (
         <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-2 py-0.5 text-[11px] text-[var(--app-hint)]">
@@ -39,6 +59,7 @@ export function FeishuSendView({ block }: ToolViewProps) {
         ?? readString(input, 'to')
         ?? readString(input, 'chat')
     const sender = readString(input, 'senderLabel')
+    const file = readFile(input)
     const rawText = readString(input, 'text') ?? readString(input, 'preview')
     // The wire text carries Feishu's <at> tag; the card shows the mention the
     // way the recipient will see it.
@@ -57,6 +78,12 @@ export function FeishuSendView({ block }: ToolViewProps) {
                 />
                 {target ? <MetaPill label={t('tool.feishu.to')} value={target} /> : null}
                 {sender ? <MetaPill label={t('tool.feishu.sender')} value={sender} /> : null}
+                {file ? (
+                    <MetaPill
+                        label={t('tool.feishu.attachment')}
+                        value={`${file.fileName} (${formatFileSize(file.size)})`}
+                    />
+                ) : null}
             </div>
 
             {text ? (

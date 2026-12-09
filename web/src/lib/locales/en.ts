@@ -810,6 +810,7 @@ export default {
   'tool.feishu.deny': 'Deny',
   'tool.feishu.sent': 'Sent',
   'tool.feishu.receipt': 'Receipt',
+  'tool.feishu.attachment': 'Attachment',
   'tool.resolved': 'Resolved in Codex',
   'tool.canceled': 'Canceled',
   'tool.approvedForSession': 'Approved For Session',

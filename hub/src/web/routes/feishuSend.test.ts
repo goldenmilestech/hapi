@@ -23,6 +23,13 @@ const api: FeishuSendApi = {
         sentFiles.push(input)
         return { messageId: `om_file_${sentFiles.length}`, chatId: null }
     },
+    async uploadImage(input) {
+        return { imageKey: `img_${input.fileName}` }
+    },
+    async sendImage(input) {
+        sentFiles.push({ receiveIdType: input.receiveIdType, receiveId: input.receiveId, fileKey: input.imageKey })
+        return { messageId: `om_image_${sentFiles.length}`, chatId: null }
+    },
     async getUser(openId) {
         return {
             openId,
@@ -124,6 +131,46 @@ describe('Feishu send routes', () => {
             fileName: 'report.zip',
             size: 3
         })
+    })
+
+    it('uploads image files through the image channel', async () => {
+        const { app } = createApp()
+        const form = new FormData()
+        form.set('file', new File([new Uint8Array([1, 2, 3])], 'chart.png', {
+            type: 'image/png'
+        }))
+
+        const response = await app.request('/api/sessions/session-1/feishu/files', {
+            method: 'POST',
+            body: form
+        })
+        expect(response.status).toBe(200)
+        expect(await response.json()).toMatchObject({
+            fileKey: 'image:img_chart.png',
+            fileName: 'chart.png',
+            size: 3
+        })
+    })
+
+    it('accepts a file with a caption in one send request', async () => {
+        sent.length = 0
+        sentFiles.length = 0
+        const { app } = createApp()
+
+        const response = await app.request('/api/sessions/session-1/feishu/sends', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                kind: 'dm',
+                to: 'me',
+                text: 'caption',
+                file: { fileKey: 'file_report.zip', fileName: 'report.zip', size: 3 }
+            })
+        })
+        expect(response.status).toBe(200)
+        expect(await response.json()).toMatchObject({ status: 'sent' })
+        expect(sent[0]).toMatchObject({ text: 'caption' })
+        expect(sentFiles[0]).toMatchObject({ fileKey: 'file_report.zip' })
     })
 
     it('creates an approval and sends it when the permission endpoint is approved', async () => {

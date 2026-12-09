@@ -3,6 +3,7 @@ import { MessageDeliveryModeSchema } from '@hapi/protocol'
 import { PeerDeliveryModeSchema } from './deliveryMode'
 import {
     PingPeerError,
+    authHeadersForMultipart,
     exitCodeForPingPeerError,
     inspectPeer,
     listPeerSessions,
@@ -1188,5 +1189,24 @@ describe('HAPI_DISABLE_PEER_TOOLS kill switch', () => {
 
     it('maps the disabled code to the usage exit code', () => {
         expect(exitCodeForPingPeerError(new PingPeerError('disabled', 'disabled on this machine'))).toBe(2)
+    })
+})
+
+describe('authHeadersForMultipart', () => {
+    it('drops content-type so the HTTP client can set the multipart boundary', async () => {
+        const { configuration } = await import('@/configuration')
+        const previous = configuration.extraHeaders
+        configuration._setExtraHeaders({
+            'Content-Type': 'application/json',
+            'X-Proxy-Header': 'proxy'
+        })
+        try {
+            const headers = authHeadersForMultipart('jwt')
+            expect(headers.Authorization).toBe('Bearer jwt')
+            expect(headers['X-Proxy-Header']).toBe('proxy')
+            expect(Object.keys(headers).some((key) => key.toLowerCase() === 'content-type')).toBe(false)
+        } finally {
+            configuration._setExtraHeaders(previous)
+        }
     })
 })

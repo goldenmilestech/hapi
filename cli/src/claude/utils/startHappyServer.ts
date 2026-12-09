@@ -57,6 +57,7 @@ import {
     uploadFeishuFile,
 } from "@/modules/feishu/feishuSend";
 import type { FeishuSendRequest } from "@hapi/protocol/apiTypes";
+import { isFeishuImageFileKey } from "@hapi/protocol/apiTypes";
 import {
     getFeishuApprovalTracker,
     trackFeishuApproval,
@@ -459,31 +460,26 @@ function createHapiMcpServer(
         }
     });
 
-    const feishuSendInputSchema = z.union([
-        z.object({
-            kind: z.literal('dm'),
-            to: z.string().trim().min(1).describe(
-                'Recipient: "me" for the session owner, or a Feishu open_id (ou_...), email, or exact display name. Anyone other than the session owner requires the user\'s approval.'
-            ),
-            text: z.string().min(1).describe('Plain text. Do not include <at> tags; Hapi adds the group sender mention.'),
-        }),
-        z.object({
-            kind: z.literal('dm'),
-            to: z.string().trim().min(1).describe(
-                'Recipient: "me" for the session owner, or a Feishu open_id (ou_...), email, or exact display name. Anyone other than the session owner requires the user\'s approval.'
-            ),
-            file: z.string().trim().min(1).describe(
-                'Local path to a file on this machine. File sends are DM-only; use instead of text.'
-            ),
-        }),
-        z.object({
-            kind: z.literal('group'),
-            chat: z.string().trim().min(1).describe(
-                'Group chat_id (oc_...) or exact group name. The bot must be in the group and the session owner must be a member; otherwise the send is refused.'
-            ),
-            text: z.string().min(1).describe('Plain text. Hapi automatically adds the sender and @-mentions them.'),
-        }),
-    ]);
+    // A single object schema (not a union) keeps the MCP tools/list JSON
+    // schema populated with real properties; the SDK lists unions as an empty
+    // object, which left callers guessing argument names.
+    const feishuSendInputSchema = z.object({
+        kind: z.enum(['dm', 'group']).optional().describe(
+            'Target kind. Omit it when only "to" (DM) or only "chat" (group) is set; Hapi infers the kind.'
+        ),
+        to: z.string().trim().min(1).optional().describe(
+            'DM recipient: "me" for the session owner, or a Feishu open_id (ou_...), email, or exact display name. Anyone other than the session owner requires the user\'s approval.'
+        ),
+        chat: z.string().trim().min(1).optional().describe(
+            'Group chat_id (oc_...) or exact group name. The bot must be in the group and the session owner must be a member; otherwise the send is refused.'
+        ),
+        text: z.string().min(1).optional().describe(
+            'Plain text. With "file" it is sent as a caption message right before the attachment. Do not include <at> tags; Hapi adds the group sender mention.'
+        ),
+        file: z.string().trim().min(1).optional().describe(
+            'Local path to any file on this machine. Images (png/jpg/jpeg/gif/webp/bmp/tiff/heic) are sent inline; other files and images over 10 MB are sent as file attachments (30 MB max). File sends to groups add a sender-mention text message.'
+        ),
+    });
 
     const feishuSendStatusInputSchema = z.object({
         request_id: z.string().trim().min(1).describe(
@@ -498,23 +494,43 @@ function createHapiMcpServer(
 
     registerTool('feishu_send_message', {
         description:
-            'Send a Feishu message or file through the Hapi bot. '
+            'Send any content to Feishu through the Hapi bot: text, a local file, an inline image, or an image/file with a caption. '
             + 'A DM to the session owner ("to":"me") sends immediately. '
             + 'DMing anyone else and every group message requires the user to approve an in-chat approval card. '
-            + 'Set "file" to a local path to send a file instead of text; file sends are DM-only. '
             + 'Group messages are prefixed with the sender and @-mention them, and are refused when the sender is not in the group.',
         title: 'Send Feishu Message',
         inputSchema: feishuSendInputSchema,
-    }, async (args:
-        | { kind: 'dm'; to: string; text: string }
-        | { kind: 'dm'; to: string; file: string }
-        | { kind: 'group'; chat: string; text: string }
-    ) => {
-        logger.debug('[hapiMCP] feishu_send_message:', args.kind);
+    }, async (args: {
+        kind?: 'dm' | 'group'
+        to?: string
+        chat?: string
+        text?: string
+        file?: string
+    }) => {
+        logger.debug('[hapiMCP] feishu_send_message:', args.kind ?? (args.chat ? 'group' : 'dm'));
         try {
+            if (!args.text && !args.file) {
+                return feishuSendText('Failed to send Feishu message: provide "text" and/or "file".', true);
+            }
+            const kind = args.kind
+                ?? (args.chat && !args.to ? 'group' : args.to && !args.chat ? 'dm' : undefined);
+            if (!kind) {
+                return feishuSendText(
+                    'Failed to send Feishu message: set "to" for a DM or "chat" for a group (or pass "kind").',
+                    true
+                );
+            }
+            if (kind === 'dm' && (!args.to || args.chat)) {
+                return feishuSendText('Failed to send Feishu message: a DM requires "to" and must not set "chat".', true);
+            }
+            if (kind === 'group' && (!args.chat || args.to)) {
+                return feishuSendText('Failed to send Feishu message: a group send requires "chat" and must not set "to".', true);
+            }
+
             let request: FeishuSendRequest;
             let sentFileName: string | undefined;
-            if ('file' in args) {
+            let sentFileIsImage = false;
+            if (args.file) {
                 const file = await readFeishuFile(args.file);
                 const uploaded = await uploadFeishuFile({
                     sessionId: client.sessionId,
@@ -522,11 +538,24 @@ function createHapiMcpServer(
                     data: file.data,
                 });
                 sentFileName = uploaded.fileName;
-                request = { kind: 'dm', to: args.to, file: uploaded };
-            } else if (args.kind === 'dm') {
-                request = { kind: 'dm', to: args.to, text: args.text };
+                sentFileIsImage = isFeishuImageFileKey(uploaded.fileKey);
+                request = kind === 'dm'
+                    ? {
+                        kind: 'dm',
+                        to: args.to!,
+                        file: uploaded,
+                        ...(args.text ? { text: args.text } : {}),
+                    }
+                    : {
+                        kind: 'group',
+                        chat: args.chat!,
+                        file: uploaded,
+                        ...(args.text ? { text: args.text } : {}),
+                    };
+            } else if (kind === 'dm') {
+                request = { kind: 'dm', to: args.to!, text: args.text! };
             } else {
-                request = { kind: 'group', chat: args.chat, text: args.text };
+                request = { kind: 'group', chat: args.chat!, text: args.text! };
             }
 
             const result = await createFeishuSend({
@@ -536,7 +565,7 @@ function createHapiMcpServer(
             if (result.status === 'sent') {
                 return feishuSendText(
                     sentFileName
-                        ? formatFeishuFileReceipt(result.receipt, sentFileName)
+                        ? formatFeishuFileReceipt(result.receipt, sentFileName, sentFileIsImage)
                         : formatFeishuReceipt(result.receipt)
                 );
             }
@@ -549,7 +578,9 @@ function createHapiMcpServer(
                 );
             }
             return feishuSendText(
-                `Approval requested to send ${sentFileName ? `file ${sentFileName}` : 'message'} to ${result.approval.targetLabel}; request_id=${result.requestId}. `
+                `Approval requested to send ${sentFileName
+                    ? `${sentFileIsImage ? 'image' : 'file'} ${sentFileName}`
+                    : 'message'} to ${result.approval.targetLabel}; request_id=${result.requestId}. `
                 + 'The message will be sent automatically after the user approves. '
                 + 'The approval card and the receipt are visible in this session; use feishu_send_status to check later.'
             );

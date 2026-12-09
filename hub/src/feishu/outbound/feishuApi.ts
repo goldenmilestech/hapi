@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { FEISHU_SEND_IMAGE_MAX_BYTES } from '@hapi/protocol/apiTypes'
 
 const FEISHU_API_BASE = 'https://open.feishu.cn/open-apis'
 const REQUEST_TIMEOUT_MS = 10_000
@@ -66,6 +67,14 @@ type FileUploadResponse = {
     msg?: string
     data?: {
         file_key?: string
+    }
+}
+
+type ImageUploadResponse = {
+    code?: number
+    msg?: string
+    data?: {
+        image_key?: string
     }
 }
 
@@ -428,26 +437,89 @@ export class FeishuBotApi {
         fileKey: string
         idempotencyKey?: string
     }): Promise<{ messageId: string; chatId: string | null }> {
-        const receiveId = input.receiveId.trim()
-        const fileKey = input.fileKey.trim()
-        if (!receiveId) {
-            throw new FeishuApiError('Feishu receive id is required')
+        return await this.sendMessage(input.receiveIdType, input.receiveId, {
+            msg_type: 'file',
+            content: JSON.stringify({ file_key: input.fileKey.trim() }),
+            ...(input.idempotencyKey ? { uuid: input.idempotencyKey } : {})
+        })
+    }
+
+    /**
+     * Images render inline in Feishu chats, unlike file messages. The upload
+     * API rejects files over 10 MB or unsupported formats; callers fall back
+     * to sendFile in that case.
+     */
+    async uploadImage(input: {
+        fileName: string
+        data: Uint8Array
+    }): Promise<{ imageKey: string }> {
+        const fileName = input.fileName.trim()
+        if (!fileName) {
+            throw new FeishuApiError('Feishu image name is required')
         }
-        if (!fileKey) {
-            throw new FeishuApiError('Feishu file key is required')
+        if (input.data.byteLength === 0) {
+            throw new FeishuApiError('Feishu image is empty')
+        }
+        if (input.data.byteLength > FEISHU_SEND_IMAGE_MAX_BYTES) {
+            throw new FeishuApiError(
+                `Feishu image exceeds ${FEISHU_SEND_IMAGE_MAX_BYTES} bytes`
+            )
         }
 
-        const query = new URLSearchParams({ receive_id_type: input.receiveIdType })
+        const form = new FormData()
+        form.append('image_type', 'message')
+        form.append(
+            'image',
+            new Blob([input.data], { type: 'application/octet-stream' }),
+            fileName
+        )
+        const payload = await this.requestMultipart(
+            '/im/v1/images',
+            form,
+            'im/v1/images'
+        ) as ImageUploadResponse
+        const imageKey = payload.data?.image_key?.trim()
+        if (!imageKey) {
+            throw new FeishuApiError('Feishu image upload response did not include an image_key')
+        }
+        return { imageKey }
+    }
+
+    async sendImage(input: {
+        receiveIdType: 'open_id' | 'email' | 'chat_id'
+        receiveId: string
+        imageKey: string
+        idempotencyKey?: string
+    }): Promise<{ messageId: string; chatId: string | null }> {
+        return await this.sendMessage(input.receiveIdType, input.receiveId, {
+            msg_type: 'image',
+            content: JSON.stringify({ image_key: input.imageKey.trim() }),
+            ...(input.idempotencyKey ? { uuid: input.idempotencyKey } : {})
+        })
+    }
+
+    /** Shared send path: one uuid per logical message for Feishu de-dup. */
+    private async sendMessage(
+        receiveIdType: 'open_id' | 'email' | 'chat_id',
+        receiveId: string,
+        message: { msg_type: string; content: string; uuid?: string }
+    ): Promise<{ messageId: string; chatId: string | null }> {
+        const target = receiveId.trim()
+        if (!target) {
+            throw new FeishuApiError('Feishu receive id is required')
+        }
+
+        const query = new URLSearchParams({ receive_id_type: receiveIdType })
         const payload = await this.request(
             `/im/v1/messages?${query.toString()}`,
             {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({
-                    receive_id: receiveId,
-                    msg_type: 'file',
-                    content: JSON.stringify({ file_key: fileKey }),
-                    uuid: input.idempotencyKey ?? randomUUID()
+                    receive_id: target,
+                    msg_type: message.msg_type,
+                    content: message.content,
+                    uuid: message.uuid ?? randomUUID()
                 })
             },
             'im/v1/messages'

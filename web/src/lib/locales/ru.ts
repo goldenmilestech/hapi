@@ -703,6 +703,7 @@ export default {
   'tool.feishu.deny': 'Отклонить',
   'tool.feishu.sent': 'Отправлено',
   'tool.feishu.receipt': 'Квитанция',
+  'tool.feishu.attachment': 'Вложение',
   'tool.resolved': 'Разрешено в Codex',
   'tool.canceled': 'Отменено',
   'tool.approvedForSession': 'Одобрено для сессии',

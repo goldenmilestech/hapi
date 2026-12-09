@@ -197,6 +197,7 @@ export class FeishuApprovalTracker {
                         senderLabel: approval.senderLabel,
                         text: approval.text,
                         preview: approval.preview,
+                        ...(approval.file ? { file: approval.file } : {}),
                         expiresAt: approval.expiresAt
                     },
                     createdAt: Date.now()
