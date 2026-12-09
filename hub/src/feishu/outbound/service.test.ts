@@ -21,9 +21,19 @@ type SentFile = {
     idempotencyKey?: string
 }
 
+type SentImage = {
+    receiveIdType: 'open_id' | 'email' | 'chat_id'
+    receiveId: string
+    imageKey: string
+    idempotencyKey?: string
+}
+
 class FakeApi implements FeishuSendApi {
     readonly sent: SentMessage[] = []
     readonly sentFiles: SentFile[] = []
+    readonly sentImages: SentImage[] = []
+    readonly uploadedImages: Array<{ fileName: string; data: Uint8Array }> = []
+    imageUploadError: Error | null = null
     members = new Set(['ou_owner', 'ou_guest'])
     ownerId: string | null = 'ou_owner'
     truncated = false
@@ -49,6 +59,22 @@ class FakeApi implements FeishuSendApi {
         this.sentFiles.push(input)
         return {
             messageId: `om_file_${this.sentFiles.length}`,
+            chatId: input.receiveIdType === 'chat_id' ? input.receiveId : null
+        }
+    }
+
+    async uploadImage(input: { fileName: string; data: Uint8Array }): Promise<{ imageKey: string }> {
+        this.uploadedImages.push(input)
+        if (this.imageUploadError) {
+            throw this.imageUploadError
+        }
+        return { imageKey: 'img_1' }
+    }
+
+    async sendImage(input: SentImage): Promise<{ messageId: string; chatId: string | null }> {
+        this.sentImages.push(input)
+        return {
+            messageId: `om_image_${this.sentImages.length}`,
             chatId: input.receiveIdType === 'chat_id' ? input.receiveId : null
         }
     }
@@ -197,6 +223,142 @@ describe('FeishuSendService', () => {
             receiveId: 'ou_owner',
             fileKey: 'file_1'
         }])
+    })
+
+    it('uploads images through the image channel and sends them inline', async () => {
+        const api = new FakeApi()
+        const service = serviceWithApi(api)
+        const file = await service.uploadFile({
+            namespace: 'default',
+            fileName: 'chart.png',
+            data: new Uint8Array([1, 2]),
+            size: 2
+        })
+        expect(file.fileKey).toBe('image:img_1')
+        expect(api.uploadedImages).toHaveLength(1)
+
+        const result = await service.createSendRequest({
+            namespace: 'default',
+            sessionId: 'session-1',
+            request: { kind: 'dm', to: 'me', file }
+        })
+
+        expect(result.status).toBe('sent')
+        expect(api.sentImages).toEqual([{
+            receiveIdType: 'open_id',
+            receiveId: 'ou_owner',
+            imageKey: 'img_1'
+        }])
+        expect(api.sentFiles).toHaveLength(0)
+    })
+
+    it('falls back to a file attachment when the image upload fails', async () => {
+        const api = new FakeApi()
+        api.imageUploadError = new Error('image format not supported')
+        const service = serviceWithApi(api)
+
+        const file = await service.uploadFile({
+            namespace: 'default',
+            fileName: 'chart.png',
+            data: new Uint8Array([1, 2]),
+            size: 2
+        })
+        expect(file.fileKey).toBe('file_1')
+
+        const result = await service.createSendRequest({
+            namespace: 'default',
+            sessionId: 'session-1',
+            request: { kind: 'dm', to: 'me', file }
+        })
+        expect(result.status).toBe('sent')
+        expect(api.sentFiles).toHaveLength(1)
+        expect(api.sentImages).toHaveLength(0)
+    })
+
+    it('sends an image caption before the image', async () => {
+        const api = new FakeApi()
+        const service = serviceWithApi(api)
+        const file = await service.uploadFile({
+            namespace: 'default',
+            fileName: 'chart.png',
+            data: new Uint8Array([1, 2]),
+            size: 2
+        })
+
+        const result = await service.createSendRequest({
+            namespace: 'default',
+            sessionId: 'session-1',
+            request: { kind: 'dm', to: 'me', file, text: '这是流程图的说明' }
+        })
+
+        expect(result.status).toBe('sent')
+        expect(api.sent).toHaveLength(1)
+        expect(api.sent[0]).toMatchObject({
+            receiveIdType: 'open_id',
+            receiveId: 'ou_owner',
+            text: '这是流程图的说明'
+        })
+        expect(api.sentImages).toHaveLength(1)
+    })
+
+    it('requires approval for a group attachment and sends the attribution first', async () => {
+        const api = new FakeApi()
+        const service = serviceWithApi(api)
+        const file = await service.uploadFile({
+            namespace: 'default',
+            fileName: 'report.zip',
+            data: new Uint8Array([1, 2]),
+            size: 2
+        })
+
+        const result = await service.createSendRequest({
+            namespace: 'default',
+            sessionId: 'session-1',
+            request: { kind: 'group', chat: 'oc_project', file }
+        })
+        expect(result.status).toBe('pending_approval')
+        if (result.status !== 'pending_approval') throw new Error('expected approval')
+        expect(result.approval.text).toContain('<at user_id="ou_owner">')
+        expect(result.approval.text).toContain('report.zip')
+
+        const decided = await service.decide({
+            namespace: 'default',
+            sessionId: 'session-1',
+            requestId: result.requestId,
+            approved: true
+        })
+        expect(decided.status).toBe('sent')
+        expect(api.sent).toHaveLength(1)
+        expect(api.sent[0]).toMatchObject({
+            receiveIdType: 'chat_id',
+            receiveId: 'oc_project'
+        })
+        expect(api.sent[0]!.text).toContain('<at user_id="ou_owner">')
+        expect(api.sentFiles).toEqual([{
+            receiveIdType: 'chat_id',
+            receiveId: 'oc_project',
+            fileKey: 'file_1'
+        }])
+    })
+
+    it('rejects an image file record that exceeds the image size limit', async () => {
+        const api = new FakeApi()
+        const service = serviceWithApi(api)
+
+        await expect(service.createSendRequest({
+            namespace: 'default',
+            sessionId: 'session-1',
+            request: {
+                kind: 'dm',
+                to: 'me',
+                file: {
+                    fileKey: 'image:img_big',
+                    fileName: 'big.png',
+                    size: 11 * 1024 * 1024
+                }
+            }
+        })).rejects.toMatchObject({ code: 'invalid_file' })
+        expect(api.sentImages).toHaveLength(0)
     })
 
     it('requires approval for a file DM to someone else and sends after approval', async () => {

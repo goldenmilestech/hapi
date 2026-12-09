@@ -217,6 +217,23 @@ describe('startHappyServer skill_lookup', () => {
         expect(displayImage?.description).toContain('cannot be used to read, inspect, or analyze image contents')
     })
 
+    it('exposes feishu_send_message as an object schema with visible arguments', async () => {
+        const mcp = await connect(false)
+        const tools = await mcp.listTools()
+        const feishu = tools.tools.find((tool) => tool.name === 'feishu_send_message')
+
+        // A z.union input schema is listed as an empty object, which leaves
+        // callers guessing the argument names.
+        expect(feishu?.inputSchema.properties).toMatchObject({
+            kind: expect.anything(),
+            to: expect.anything(),
+            chat: expect.anything(),
+            text: expect.anything(),
+            file: expect.anything(),
+        })
+        expect(feishu?.description).toContain('inline image')
+    })
+
     it('exposes concise delivery contracts for all media tools', async () => {
         const mcp = await connect(false)
         const { tools } = await mcp.listTools()

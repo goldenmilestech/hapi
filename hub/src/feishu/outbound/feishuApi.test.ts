@@ -128,6 +128,57 @@ describe('FeishuBotApi', () => {
         expect(JSON.parse(String(body.content))).toEqual({ file_key: 'file_1' })
     })
 
+    it('uploads an image and sends an image message', async () => {
+        const { fetchImpl, calls } = fakeFetch((url) => {
+            if (url.includes('tenant_access_token')) {
+                return jsonResponse({ code: 0, tenant_access_token: 't', expire: 7200 })
+            }
+            if (url.includes('/im/v1/images')) {
+                return jsonResponse({ code: 0, data: { image_key: 'img_1' } })
+            }
+            return jsonResponse({ code: 0, data: { message_id: 'om_img', chat_id: null } })
+        })
+        const api = new FeishuBotApi({ appId: 'app', appSecret: 'secret' }, fetchImpl)
+
+        const uploaded = await api.uploadImage({
+            fileName: 'chart.png',
+            data: new Uint8Array([1, 2, 3])
+        })
+        expect(uploaded).toEqual({ imageKey: 'img_1' })
+
+        const sent = await api.sendImage({
+            receiveIdType: 'open_id',
+            receiveId: 'ou_x',
+            imageKey: 'img_1'
+        })
+        expect(sent).toEqual({ messageId: 'om_img', chatId: null })
+
+        const uploadCall = calls.find((call) => call.url.includes('/im/v1/images'))
+        const form = uploadCall?.init?.body
+        expect(form).toBeInstanceOf(FormData)
+        expect((form as FormData).get('image_type')).toBe('message')
+        const sendCall = calls.find((call) => call.url.includes('/im/v1/messages'))
+        const body = JSON.parse(String(sendCall?.init?.body)) as Record<string, unknown>
+        expect(body.msg_type).toBe('image')
+        expect(JSON.parse(String(body.content))).toEqual({ image_key: 'img_1' })
+    })
+
+    it('refuses an image over the 10 MB upload limit', async () => {
+        const { fetchImpl, calls } = fakeFetch((url) => {
+            if (url.includes('tenant_access_token')) {
+                return jsonResponse({ code: 0, tenant_access_token: 't', expire: 7200 })
+            }
+            return jsonResponse({ code: 0, data: { image_key: 'img_1' } })
+        })
+        const api = new FeishuBotApi({ appId: 'app', appSecret: 'secret' }, fetchImpl)
+
+        await expect(api.uploadImage({
+            fileName: 'big.png',
+            data: new Uint8Array(10 * 1024 * 1024 + 1)
+        })).rejects.toBeInstanceOf(FeishuApiError)
+        expect(calls.some((call) => call.url.includes('/im/v1/images'))).toBe(false)
+    })
+
     it('surfaces Feishu error codes', async () => {
         const { fetchImpl } = fakeFetch((url) => {
             if (url.includes('tenant_access_token')) {

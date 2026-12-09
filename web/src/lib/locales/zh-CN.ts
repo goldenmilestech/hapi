@@ -808,6 +808,7 @@ export default {
   'tool.feishu.deny': '拒绝',
   'tool.feishu.sent': '已发送',
   'tool.feishu.receipt': '回执',
+  'tool.feishu.attachment': '附件',
   'tool.resolved': '已在 Codex 中处理',
   'tool.canceled': '已取消',
   'tool.approvedForSession': '本会话已批准',

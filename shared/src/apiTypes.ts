@@ -1775,10 +1775,38 @@ export type AgentActivityResponse = {
 /** Maximum user-visible characters in one bot-sent Feishu message. */
 export const FEISHU_SEND_TEXT_MAX_CHARS = 8_000
 
-/** Maximum bytes for one bot-sent Feishu file. */
+/** Maximum bytes for one bot-sent Feishu file (im/v1/files). */
 export const FEISHU_SEND_FILE_MAX_BYTES = 30 * 1024 * 1024
 
-/** A file already uploaded to Feishu; the hub only stores the file_key. */
+/** Maximum bytes for one bot-sent inline image (im/v1/images). */
+export const FEISHU_SEND_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+
+/**
+ * Images uploaded through im/v1/images come back as an image_key, which is not
+ * valid for a `file` message. Prefixing the stored key keeps the wire shape
+ * unchanged (older CLIs forward fileKey verbatim) while telling the hub which
+ * message type to use.
+ */
+export const FEISHU_SEND_IMAGE_KEY_PREFIX = 'image:'
+
+/** File extensions Feishu accepts on im/v1/images (TIFF/HEIC are converted). */
+const FEISHU_IMAGE_FILE_EXTENSIONS = new Set([
+    'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'tif', 'tiff', 'heic'
+])
+
+/** Whether a file name should be uploaded as an inline image message. */
+export function isFeishuImageFileName(fileName: string): boolean {
+    const dot = fileName.lastIndexOf('.')
+    if (dot < 0) return false
+    return FEISHU_IMAGE_FILE_EXTENSIONS.has(fileName.slice(dot + 1).toLowerCase())
+}
+
+/** Whether a stored FeishuSendFile.fileKey points at an uploaded image. */
+export function isFeishuImageFileKey(fileKey: string): boolean {
+    return fileKey.startsWith(FEISHU_SEND_IMAGE_KEY_PREFIX)
+}
+
+/** A file already uploaded to Feishu; the hub only stores the key. */
 export const FeishuSendFileSchema = z.object({
     fileKey: z.string().trim().min(1).max(512),
     fileName: z.string().trim().min(1).max(255),
@@ -1792,26 +1820,27 @@ export type FeishuSendFile = z.infer<typeof FeishuSendFileSchema>
  * display name, or `me`; `chat` accepts a chat_id or a group name. The hub
  * resolves names and rejects ambiguous matches instead of guessing.
  *
- * File sends are DM-only: Feishu file messages have no text body, so group
- * sends (which must carry the sender mention) stay text-only for now.
+ * `text` and `file` may be combined: the caption is sent as its own message
+ * before the attachment. Group attachments send the sender-attribution text
+ * first, because Feishu file/image messages cannot carry that mention.
  */
-export const FeishuSendRequestSchema = z.union([
+export const FeishuSendRequestSchema = z.discriminatedUnion('kind', [
     z.object({
         kind: z.literal('dm'),
         to: z.string().trim().min(1).max(320),
-        text: z.string().min(1).max(FEISHU_SEND_TEXT_MAX_CHARS)
-    }),
-    z.object({
-        kind: z.literal('dm'),
-        to: z.string().trim().min(1).max(320),
-        file: FeishuSendFileSchema
+        text: z.string().min(1).max(FEISHU_SEND_TEXT_MAX_CHARS).optional(),
+        file: FeishuSendFileSchema.optional()
     }),
     z.object({
         kind: z.literal('group'),
         chat: z.string().trim().min(1).max(320),
-        text: z.string().min(1).max(FEISHU_SEND_TEXT_MAX_CHARS)
+        text: z.string().min(1).max(FEISHU_SEND_TEXT_MAX_CHARS).optional(),
+        file: FeishuSendFileSchema.optional()
     })
-])
+]).refine(
+    (request) => Boolean(request.text) || Boolean(request.file),
+    { message: 'Either text or file is required' }
+)
 
 export type FeishuSendRequest = z.infer<typeof FeishuSendRequestSchema>
 

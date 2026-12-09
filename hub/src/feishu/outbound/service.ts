@@ -8,7 +8,14 @@ import type {
     FeishuSendStatus,
     FeishuSendStatusResponse
 } from '@hapi/protocol/apiTypes'
-import { FEISHU_SEND_FILE_MAX_BYTES, FEISHU_SEND_TEXT_MAX_CHARS } from '@hapi/protocol/apiTypes'
+import {
+    FEISHU_SEND_FILE_MAX_BYTES,
+    FEISHU_SEND_IMAGE_KEY_PREFIX,
+    FEISHU_SEND_IMAGE_MAX_BYTES,
+    FEISHU_SEND_TEXT_MAX_CHARS,
+    isFeishuImageFileKey,
+    isFeishuImageFileName
+} from '@hapi/protocol/apiTypes'
 import type { FeishuSendConfig } from '../config'
 import {
     FeishuApiError,
@@ -86,9 +93,11 @@ export type FeishuSendApprovalRecord = {
     targetLabel: string
     senderOpenId: string
     senderLabel: string
-    /** Exact text the user is approving; group sends already include the @ sender. */
+    /**
+     * Exact text sent immediately before the attachment. Empty for a DM
+     * attachment without a caption; group sends already include the @ sender.
+     */
     text: string
-    preview: string
     file?: FeishuSendFile
     status: ApprovalStatus
     createdAt: number
@@ -114,7 +123,9 @@ export type FeishuSendApi = Pick<
     FeishuBotApi,
     'sendText'
     | 'sendFile'
+    | 'sendImage'
     | 'uploadFile'
+    | 'uploadImage'
     | 'getUser'
     | 'findOpenIdsByEmail'
     | 'getChat'
@@ -177,7 +188,8 @@ function formatFileSize(bytes: number): string {
 }
 
 function formatFileText(file: FeishuSendFile): string {
-    return `发送文件：${file.fileName}（${formatFileSize(file.size)}）`
+    const label = isFeishuImageFileKey(file.fileKey) ? '发送图片' : '发送文件'
+    return `${label}：${file.fileName}（${formatFileSize(file.size)}）`
 }
 
 function assertValidFile(file: FeishuSendFile): void {
@@ -186,6 +198,15 @@ function assertValidFile(file: FeishuSendFile): void {
     }
     if (file.size <= 0) {
         throw new FeishuSendError('飞书文件不能为空。', 'invalid_file')
+    }
+    if (isFeishuImageFileKey(file.fileKey)) {
+        if (file.size > FEISHU_SEND_IMAGE_MAX_BYTES) {
+            throw new FeishuSendError(
+                `飞书图片超过 ${formatFileSize(FEISHU_SEND_IMAGE_MAX_BYTES)} 上限。`,
+                'invalid_file'
+            )
+        }
+        return
     }
     if (file.size > FEISHU_SEND_FILE_MAX_BYTES) {
         throw new FeishuSendError(
@@ -205,13 +226,15 @@ function toPublicStatus(status: ApprovalStatus): FeishuSendStatus {
 }
 
 function approvalSummary(record: FeishuSendApprovalRecord): FeishuSendApprovalSummary {
+    // A bare attachment has no caption; show what will be sent instead.
+    const text = record.text || (record.file ? formatFileText(record.file) : '')
     return {
         requestId: record.requestId,
         kind: record.kind,
         targetLabel: record.targetLabel,
         senderLabel: record.senderLabel,
-        text: record.text,
-        preview: record.preview,
+        text,
+        preview: truncate(text, APPROVAL_PREVIEW_CHARS),
         ...(record.file ? { file: record.file } : {}),
         expiresAt: record.expiresAt
     }
@@ -256,17 +279,22 @@ export class FeishuSendService {
     }): Promise<CreateFeishuSendResult> {
         this.sweep()
         this.consumeRateLimit(input.namespace)
-        const file = 'file' in input.request ? input.request.file : undefined
+        const request = input.request
+        const file = request.file
         if (file) {
             assertValidFile(file)
         }
-        const text = 'text' in input.request
-            ? sanitizeOutboundText(input.request.text)
-            : sanitizeOutboundText(formatFileText(input.request.file))
+        const caption = request.text ? sanitizeOutboundText(request.text) : null
+        if (!caption && !file) {
+            throw new FeishuSendError('飞书消息内容不能为空。', 'invalid_text')
+        }
         const sender = await this.resolveSender(input.namespace)
 
-        if (input.request.kind === 'dm') {
-            const target = await this.resolveDmTarget(sender, input.request.to)
+        if (request.kind === 'dm') {
+            const target = await this.resolveDmTarget(sender, request.to)
+            // A caption is sent as its own message before the attachment;
+            // a bare attachment sends no text at all.
+            const text = caption ?? ''
             if (target.isSelf) {
                 const requestId = this.newRequestId()
                 const receipt = await this.sendNow({
@@ -294,10 +322,7 @@ export class FeishuSendService {
             })
         }
 
-        if (file) {
-            throw new FeishuSendError('群聊暂不支持发送文件。', 'invalid_file')
-        }
-        const group = await this.resolveGroupTarget(input.request.chat)
+        const group = await this.resolveGroupTarget(request.chat)
         await this.assertSenderInChat(group, sender)
         return this.queueApproval({
             namespace: input.namespace,
@@ -307,7 +332,10 @@ export class FeishuSendService {
             receiveId: group.chatId,
             targetLabel: group.label,
             sender,
-            text: formatGroupText(sender, text)
+            // Feishu attachments cannot carry the mention, so the attribution
+            // (plus the caption) goes out as a separate message first.
+            text: formatGroupText(sender, caption ?? (file ? formatFileText(file) : '')),
+            file
         })
     }
 
@@ -331,6 +359,30 @@ export class FeishuSendService {
                 'invalid_file'
             )
         }
+
+        // Images render inline when they fit the 10 MB image API. Oversized
+        // images and anything Feishu refuses fall back to a file attachment so
+        // the send never fails just because of the preview channel.
+        if (isFeishuImageFileName(fileName) && input.size <= FEISHU_SEND_IMAGE_MAX_BYTES) {
+            try {
+                const uploaded = await this.api.uploadImage({
+                    fileName,
+                    data: input.data
+                })
+                return {
+                    fileKey: `${FEISHU_SEND_IMAGE_KEY_PREFIX}${uploaded.imageKey}`,
+                    fileName,
+                    size: input.size
+                }
+            } catch (error) {
+                console.warn(
+                    `[FeishuSend] image upload failed, falling back to file: ${
+                        error instanceof Error ? error.message : String(error)
+                    }`
+                )
+            }
+        }
+
         const uploaded = await this.api.uploadFile({
             fileName,
             data: input.data
@@ -472,7 +524,6 @@ export class FeishuSendService {
             senderOpenId: input.sender.openId,
             senderLabel: input.sender.name ?? input.sender.openId,
             text: input.text,
-            preview: truncate(input.text, APPROVAL_PREVIEW_CHARS),
             ...(input.file ? { file: input.file } : {}),
             status: 'pending',
             createdAt,
@@ -499,17 +550,38 @@ export class FeishuSendService {
         text: string
         file?: FeishuSendFile
     }): Promise<FeishuSendReceipt> {
-        const sent = record.file
-            ? await this.api.sendFile({
-                receiveIdType: record.receiveIdType,
-                receiveId: record.receiveId,
-                fileKey: record.file.fileKey
-            })
-            : await this.api.sendText({
+        let sent: { messageId: string; chatId: string | null }
+        if (record.file) {
+            // The caption / group attribution must arrive before the
+            // attachment: Feishu file and image messages have no text body.
+            if (record.text) {
+                await this.api.sendText({
+                    receiveIdType: record.receiveIdType,
+                    receiveId: record.receiveId,
+                    text: record.text
+                })
+            }
+            const imageKey = record.file.fileKey.startsWith(FEISHU_SEND_IMAGE_KEY_PREFIX)
+                ? record.file.fileKey.slice(FEISHU_SEND_IMAGE_KEY_PREFIX.length)
+                : null
+            sent = imageKey
+                ? await this.api.sendImage({
+                    receiveIdType: record.receiveIdType,
+                    receiveId: record.receiveId,
+                    imageKey
+                })
+                : await this.api.sendFile({
+                    receiveIdType: record.receiveIdType,
+                    receiveId: record.receiveId,
+                    fileKey: record.file.fileKey
+                })
+        } else {
+            sent = await this.api.sendText({
                 receiveIdType: record.receiveIdType,
                 receiveId: record.receiveId,
                 text: record.text
             })
+        }
         const receipt: FeishuSendReceipt = {
             requestId: record.requestId,
             messageId: sent.messageId,

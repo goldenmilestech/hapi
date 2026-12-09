@@ -264,31 +264,23 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
       );
     }
 
-    const feishuSendInputSchema: z.ZodTypeAny = z.union([
-      z.object({
-        kind: z.literal('dm'),
-        to: z.string().describe('Recipient: "me", open_id, email, or exact display name'),
-        text: z.string().describe('Plain text; do not include <at> tags'),
-      }),
-      z.object({
-        kind: z.literal('dm'),
-        to: z.string().describe('Recipient: "me", open_id, email, or exact display name'),
-        file: z.string().describe('Local file path on this machine; file sends are DM-only'),
-      }),
-      z.object({
-        kind: z.literal('group'),
-        chat: z.string().describe('Group chat_id or exact group name'),
-        text: z.string().describe('Plain text; Hapi adds the sender mention'),
-      }),
-    ]);
+    // Keep this a single object schema: a z.union is listed to MCP clients as
+    // an empty input schema, so callers cannot see the argument names.
+    const feishuSendInputSchema: z.ZodTypeAny = z.object({
+      kind: z.enum(['dm', 'group']).optional().describe('Target kind; inferred from "to" or "chat" when omitted'),
+      to: z.string().optional().describe('Recipient: "me", open_id, email, or exact display name'),
+      chat: z.string().optional().describe('Group chat_id or exact group name'),
+      text: z.string().optional().describe('Plain text; with file it is sent as a caption before the attachment'),
+      file: z.string().optional().describe('Local file path on this machine; images render inline, any file up to 30 MB'),
+    });
 
     if (toolNames.has('feishu_send_message')) {
       server.registerTool<any, any>(
         'feishu_send_message',
         {
           description:
-            'Send a Feishu message or file through the Hapi bot. DMing the session owner ("to":"me") sends immediately; ' +
-            'other DMs and all group messages require the user to approve an in-chat card. Set "file" to a local path to send a file (DM-only). ' +
+            'Send any content to Feishu through the Hapi bot: text, a local file, an inline image, or a file with a caption. ' +
+            'DMing the session owner ("to":"me") sends immediately; other DMs and all group messages require the user to approve an in-chat card. ' +
             'Group messages name and @-mention the sender.',
           title: 'Send Feishu Message',
           inputSchema: feishuSendInputSchema,

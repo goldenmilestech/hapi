@@ -11,6 +11,7 @@ import {
 } from '@hapi/protocol/apiTypes'
 import {
     authHeaders,
+    authHeadersForMultipart,
     exchangeJwt,
     resolveAccessToken,
     resolveApiUrl
@@ -63,11 +64,14 @@ async function request(
     const accessToken = resolveAccessToken(options.accessToken)
     const http = options.http ?? axios
     const cacheKey = `${apiUrl}\u0000${accessToken}`
+    // A FormData body must not carry the JSON content type: axios would
+    // serialize it to JSON and the hub's form parser would reject it.
+    const isMultipart = typeof FormData !== 'undefined' && body instanceof FormData
     const send = async (jwt: string) => await http.request({
         method,
         url: `${apiUrl}${path}`,
         ...(body === undefined ? {} : { data: body }),
-        headers: authHeaders(jwt),
+        headers: isMultipart ? authHeadersForMultipart(jwt) : authHeaders(jwt),
         timeout,
         maxBodyLength: Infinity,
         maxContentLength: Infinity,
@@ -224,8 +228,12 @@ export function formatFeishuReceipt(receipt: FeishuSendReceipt): string {
     return `飞书消息已发送给 ${receipt.targetLabel}（message_id=${receipt.messageId}，${formatTime(receipt.sentAt)}）。`
 }
 
-export function formatFeishuFileReceipt(receipt: FeishuSendReceipt, fileName: string): string {
-    return `飞书文件 ${fileName} 已发送给 ${receipt.targetLabel}（message_id=${receipt.messageId}，${formatTime(receipt.sentAt)}）。`
+export function formatFeishuFileReceipt(
+    receipt: FeishuSendReceipt,
+    fileName: string,
+    isImage = false
+): string {
+    return `飞书${isImage ? '图片' : '文件'} ${fileName} 已发送给 ${receipt.targetLabel}（message_id=${receipt.messageId}，${formatTime(receipt.sentAt)}）。`
 }
 
 export function formatFeishuSendOutcome(result: FeishuSendStatusResponse): string {

@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest'
 import {
     ClearOpencodeSessionCallbackRequestSchema,
     ClearOpencodeSessionResponseSchema,
+    FeishuSendRequestSchema,
+    isFeishuImageFileKey,
+    isFeishuImageFileName,
     ListCodexSessionsRpcResponseSchema,
     ListPiSessionsRpcResponseSchema,
     MessagesQuerySchema,
@@ -143,5 +146,50 @@ describe('SendMessageRequestSchema deliveryMode', () => {
             expect(parsed.error.issues.some((issue) => issue.path[0] === 'deliveryMode')).toBe(true)
             expect(parsed.error.issues.some((issue) => issue.message.includes('cannot use steer'))).toBe(true)
         }
+    })
+})
+
+describe('FeishuSendRequestSchema', () => {
+    const file = { fileKey: 'file_1', fileName: 'report.zip', size: 3 }
+
+    it('accepts text, file, and text with a file for both targets', () => {
+        const requests = [
+            { kind: 'dm', to: 'me', text: 'hello' },
+            { kind: 'dm', to: 'me', file },
+            { kind: 'dm', to: 'me', text: 'caption', file },
+            { kind: 'group', chat: 'oc_group', text: 'hello' },
+            { kind: 'group', chat: 'oc_group', file },
+            { kind: 'group', chat: 'oc_group', text: 'caption', file }
+        ]
+        for (const request of requests) {
+            expect(FeishuSendRequestSchema.safeParse(request).success).toBe(true)
+        }
+    })
+
+    it('rejects a request without text or file', () => {
+        expect(FeishuSendRequestSchema.safeParse({ kind: 'dm', to: 'me' }).success).toBe(false)
+        expect(FeishuSendRequestSchema.safeParse({ kind: 'group', chat: 'oc_group' }).success).toBe(false)
+    })
+
+    it('rejects a file record without a key', () => {
+        expect(FeishuSendRequestSchema.safeParse({
+            kind: 'dm',
+            to: 'me',
+            file: { fileKey: '', fileName: 'report.zip', size: 3 }
+        }).success).toBe(false)
+    })
+})
+
+describe('Feishu image helpers', () => {
+    it('detects image file names case-insensitively', () => {
+        expect(isFeishuImageFileName('chart.PNG')).toBe(true)
+        expect(isFeishuImageFileName('photo.jpeg')).toBe(true)
+        expect(isFeishuImageFileName('report.zip')).toBe(false)
+        expect(isFeishuImageFileName('no-extension')).toBe(false)
+    })
+
+    it('detects image uploads by the fileKey prefix', () => {
+        expect(isFeishuImageFileKey('image:img_v2_1')).toBe(true)
+        expect(isFeishuImageFileKey('file_v2_1')).toBe(false)
     })
 })
