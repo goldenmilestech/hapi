@@ -658,6 +658,8 @@ export class SDKToLogConverter {
      * tok/s fields from one result. Claude Code's `duration_api_ms` is
      * cumulative across the streaming-input session and excludes tool waits,
      * so the stored `generation_ms` is the delta since the previous result.
+     * On resume the clock comes back from the transcript at the session total,
+     * so the value is additionally bounded by this turn's own wall duration.
      * Errored and manual-compaction rounds still advance the clock but emit no
      * rate: their API time must not leak into the next round's window.
      */
@@ -669,9 +671,18 @@ export class SDKToLogConverter {
         const previous = this.lastResultApiMs
         this.lastResultApiMs = cumulativeApiMs
         if (resultMsg.is_error || resultMsg.hapi_compact_turn === true) return {}
-        const generationMs = previous !== null && cumulativeApiMs >= previous
+        const deltaMs = previous !== null && cumulativeApiMs >= previous
             ? cumulativeApiMs - previous
             : cumulativeApiMs
+        // A resumed process restores Claude's cumulative API clock from the
+        // transcript's cost-state. Without a previous result the whole restored
+        // total would be booked as this turn's generation time, so bound the
+        // result by the turn's own wall duration — API time always fits inside
+        // the turn that produced it.
+        const turnWallMs = resultMsg.duration_ms
+        const generationMs = typeof turnWallMs === 'number' && Number.isSafeInteger(turnWallMs) && turnWallMs > 0
+            ? Math.min(deltaMs, turnWallMs)
+            : deltaMs
         const outputTokens = resultMsg.usage?.output_tokens
         const measurable = (value: unknown): value is number =>
             typeof value === 'number' && Number.isSafeInteger(value) && value > 0

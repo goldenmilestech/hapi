@@ -62,6 +62,8 @@ type RoundTiming = {
     source: 'turn_duration' | 'round-summary'
     generationMs: number | null
     outputTokens: number | null
+    /** The round's own wall-clock duration; bounds a restored API clock. */
+    durationMs: number | null
     /** Whether generationMs is already this turn's delta. */
     perTurnGeneration: boolean
     /** Claude's cumulative API-active clock, when the row carries it. */
@@ -81,6 +83,7 @@ function readRoundTiming(content: unknown): RoundTiming | null {
             source: 'round-summary',
             generationMs: nonNegativeNumber(summary.generation_ms),
             outputTokens: nonNegativeNumber(summary.generation_output_tokens),
+            durationMs: nonNegativeNumber(summary.duration_ms),
             perTurnGeneration: true,
             cumulativeApiMs: null
         }
@@ -97,6 +100,7 @@ function readRoundTiming(content: unknown): RoundTiming | null {
             source: 'turn_duration',
             generationMs: nonNegativeNumber(summary.generation_ms),
             outputTokens: nonNegativeNumber(summary.generation_output_tokens),
+            durationMs: nonNegativeNumber(summary.duration_ms),
             perTurnGeneration: summary.generation_ms_scope === 'turn',
             cumulativeApiMs: nonNegativeNumber(summary.api_duration_ms)
         }
@@ -203,6 +207,19 @@ function sumToolMs(batches: ToolBatch[]): number | null {
     return total > 0 ? total : null
 }
 
+type SpeedRange = {
+    min: number | null
+    max: number | null
+}
+
+function recordSpeed(range: SpeedRange, outputTokens: number, durationMs: number): void {
+    if (outputTokens <= 0 || durationMs <= 0) return
+    const speed = (outputTokens / durationMs) * 1_000
+    if (!Number.isFinite(speed) || speed <= 0) return
+    range.min = range.min === null ? speed : Math.min(range.min, speed)
+    range.max = range.max === null ? speed : Math.max(range.max, speed)
+}
+
 /**
  * Only per-request usage rows can bound a generation window: Claude's
  * usage-bearing assistant row and Codex's token_count snapshot each arrive at
@@ -248,7 +265,9 @@ function dedupeUsageEvents(events: UsageEvent[]): UsageEvent[] {
  *    finishes, so this window covers generation only and excludes tool time.
  *
  * Sessions where neither source exists report no speed instead of a
- * wall-clock number that would silently include tool execution.
+ * wall-clock number that would silently include tool execution. The fastest
+ * and slowest per-step speeds are taken from the same source as the average;
+ * a restored cumulative API clock is bounded by the round's own wall time.
  */
 export function computeSessionStats(store: Store, sessionId: string): SessionStatsResponse {
     const session = store.sessions.getSession(sessionId)
@@ -264,6 +283,8 @@ export function computeSessionStats(store: Store, sessionId: string): SessionSta
     const windowBySeq = new Map<number, GenerationWindow>()
     const toolBatches: ToolBatch[] = []
     const toolBatchByCallId = new Map<string, ToolBatch>()
+    const roundSpeeds: SpeedRange = { min: null, max: null }
+    const stepSpeeds: SpeedRange = { min: null, max: null }
 
     for (const message of messages) {
         if (isDeliveredUserPrompt(message)) turns += 1
@@ -307,10 +328,17 @@ export function computeSessionStats(store: Store, sessionId: string): SessionSta
                     ?? (round.perTurnGeneration ? null : round.generationMs)
                 if (cumulative !== null) previousClaudeApiMs = cumulative
             }
+            // A resumed Claude process restores its cumulative API clock from
+            // the transcript, so the first row can claim hours for one turn.
+            // The turn's own wall time is a hard upper bound for its API time.
+            if (generationMs !== null && round.durationMs !== null && round.durationMs > 0) {
+                generationMs = Math.min(generationMs, round.durationMs)
+            }
             if (generationMs !== null && generationMs > 0
                 && round.outputTokens !== null && round.outputTokens > 0) {
                 roundGenerationMs += generationMs
                 roundOutputTokens += round.outputTokens
+                recordSpeed(roundSpeeds, round.outputTokens, generationMs)
             }
         }
     }
@@ -342,15 +370,19 @@ export function computeSessionStats(store: Store, sessionId: string): SessionSta
         if (gapMs <= 0 || gapMs > MAX_STEP_GAP_MS) continue
         stepGenerationMs += gapMs
         stepGenerationOutputTokens += windowOutputTokens
+        recordSpeed(stepSpeeds, windowOutputTokens, gapMs)
     }
 
     // Provider timing is authoritative when present; mixing both would
-    // double-count the same output tokens.
-    const generation = roundGenerationMs > 0 && roundOutputTokens > 0
+    // double-count the same output tokens. Speeds come from the same source
+    // as the totals so the fastest/slowest stay comparable with the average.
+    const useProvider = roundGenerationMs > 0 && roundOutputTokens > 0
+    const generation = useProvider
         ? { generationMs: roundGenerationMs, generationOutputTokens: roundOutputTokens }
         : stepGenerationMs > 0 && stepGenerationOutputTokens > 0
             ? { generationMs: stepGenerationMs, generationOutputTokens: stepGenerationOutputTokens }
             : null
+    const speeds = useProvider ? roundSpeeds : stepSpeeds
 
     return {
         turns,
@@ -362,6 +394,8 @@ export function computeSessionStats(store: Store, sessionId: string): SessionSta
         totalTokens: inputTokens + outputTokens,
         generationMs: generation?.generationMs ?? null,
         generationOutputTokens: generation?.generationOutputTokens ?? null,
+        generationSpeedMax: generation ? speeds.max : null,
+        generationSpeedMin: generation ? speeds.min : null,
         toolMs: sumToolMs(toolBatches),
         updatedAt: Date.now()
     }

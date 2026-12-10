@@ -14,6 +14,8 @@ const stats: SessionStatsResponse = {
     totalTokens: 4_600_000,
     generationMs: 1_149_425,
     generationOutputTokens: 200_000,
+    generationSpeedMax: 250.4,
+    generationSpeedMin: 12,
     toolMs: 32_800,
     updatedAt: 1_700_000_000_000
 }
@@ -79,7 +81,11 @@ describe('StatusBar session stats', () => {
         expect(screen.getByText('19 分 9 秒')).toBeTruthy()
         expect(screen.getByText('工具调用用时')).toBeTruthy()
         expect(screen.getByText('32.8 秒')).toBeTruthy()
-        expect(screen.getByText('输出速度')).toBeTruthy()
+        expect(screen.getByText('平均输出速度')).toBeTruthy()
+        expect(screen.getByText('最快输出速度')).toBeTruthy()
+        expect(screen.getByText('250 tok/s')).toBeTruthy()
+        expect(screen.getByText('最慢输出速度')).toBeTruthy()
+        expect(screen.getByText('12 tok/s')).toBeTruthy()
         expect(screen.getAllByText('174 tok/s').length).toBeGreaterThan(0)
     })
 
