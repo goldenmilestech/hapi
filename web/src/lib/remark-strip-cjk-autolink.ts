@@ -15,12 +15,16 @@
  *     always end the URL and start prose.
  *   - A CJK opening bracket (`（【「『《〈`): raw fullwidth brackets inside a
  *     URL are rare, while Chinese prose glues them straight onto a link
- *     (`…/1417（已合并，见评论）`). An unbalanced ASCII `(` is also a cut
- *     point, but balanced ASCII pairs stay — `Foo_(bar)` is a real URL shape.
+ *     (`…/1417（已合并，见评论）`).
+ *   - A bracket that is unbalanced inside the link span: an ASCII `(` with no
+ *     closer (`…/1417(base rc`), or a closer whose opener lives outside the
+ *     link — prose wraps URLs in parentheses (`（https://…）`) or continues
+ *     after one (`…/1417）后续`). Balanced pairs stay part of the URL:
+ *     `Foo_(bar)` is a real URL shape.
  *
- * Closing brackets on their own are never stripped (#486): a URL may
- * legitimately end with `）`. Trailing sentence punctuation followed by
- * closers (`。）`) is still moved out of the link by the punctuation rule.
+ * The balance check refines #486: that fix kept every bare closing bracket
+ * as a potential URL character, but a closer with no opener inside the link
+ * belongs to the surrounding prose and must not stay in the href.
  */
 
 // CJK / fullwidth sentence-ending punctuation and quotes that should never be
@@ -29,6 +33,18 @@
 const CJK_SENTENCE_PUNCT = /[，。、；：！？．…—“”‘’]/
 
 const CJK_OPEN_BRACKET = /[（【「『《〈]/
+
+// Bracket pairs used for balance detection. A bracket that is unbalanced
+// inside the link span belongs to the surrounding prose, not the URL.
+const BRACKET_PAIRS: ReadonlyArray<readonly [open: string, close: string]> = [
+    ['(', ')'],
+    ['（', '）'],
+    ['【', '】'],
+    ['「', '」'],
+    ['『', '』'],
+    ['《', '》'],
+    ['〈', '〉'],
+]
 
 // Link shapes `remark-gfm` produces for bare autolinks: the URL either equals
 // the link text or prefixes it with http(s):// (`www.` literals) or mailto:
@@ -57,13 +73,33 @@ function firstUnmatchedOpener(value: string, open: string, close: string): numbe
     return openers.length > 0 ? openers[0]! : -1
 }
 
+/** Index of the leftmost closer that has no opener before it, or -1. */
+function firstUnmatchedCloser(value: string, open: string, close: string): number {
+    let depth = 0
+    for (let i = 0; i < value.length; i++) {
+        if (value[i] === open) {
+            depth++
+            continue
+        }
+        if (value[i] === close) {
+            if (depth === 0) return i
+            depth--
+        }
+    }
+    return -1
+}
+
 /** First index where an autolink must stop, or -1 when the whole value is URL. */
 function findAutolinkCut(value: string): number {
     let cut = value.search(CJK_SENTENCE_PUNCT)
-    const cjkOpen = value.search(CJK_OPEN_BRACKET)
-    if (cjkOpen >= 0 && (cut < 0 || cjkOpen < cut)) cut = cjkOpen
-    const asciiOpen = firstUnmatchedOpener(value, '(', ')')
-    if (asciiOpen >= 0 && (cut < 0 || asciiOpen < cut)) cut = asciiOpen
+    const consider = (index: number) => {
+        if (index >= 0 && (cut < 0 || index < cut)) cut = index
+    }
+    consider(value.search(CJK_OPEN_BRACKET))
+    for (const [open, close] of BRACKET_PAIRS) {
+        consider(firstUnmatchedOpener(value, open, close))
+        consider(firstUnmatchedCloser(value, open, close))
+    }
     return cut
 }
 
