@@ -212,6 +212,155 @@ describe('remarkStripCjkAutolink', () => {
         expect((paragraph.children[1] as { value?: string }).value).toBe('，后续')
     })
 
+    it('cuts at ASCII punctuation followed directly by CJK prose', () => {
+        const tree = makeAutolink('https://example.com/path,然后')
+        transform(tree)
+
+        const paragraph = tree.children[0]
+        expect(paragraph.children[1].url).toBe('https://example.com/path')
+        expect(paragraph.children[2].value).toBe(',然后')
+    })
+
+    it('keeps ASCII punctuation that is URL structure', () => {
+        for (const url of ['https://example.com/p?q=abc', 'https://example.com:8080/a', "https://example.com's"]) {
+            const tree = makeAutolink(url)
+            transform(tree)
+
+            const paragraph = tree.children[0]
+            expect(paragraph.children[1].url).toBe(url)
+            expect(paragraph.children.length).toBe(2)
+        }
+    })
+
+    it('cuts a CJK letter glued to an ASCII path segment', () => {
+        const tree = makeAutolink('https://example.com/path后续')
+        transform(tree)
+
+        const paragraph = tree.children[0]
+        expect(paragraph.children[1].url).toBe('https://example.com/path')
+        expect(paragraph.children[2].value).toBe('后续')
+    })
+
+    it('keeps raw CJK path and query characters after delimiters', () => {
+        for (const url of ['https://zh.wikipedia.org/wiki/北京', 'https://example.com/s?wd=北京']) {
+            const tree = makeAutolink(url)
+            transform(tree)
+
+            const paragraph = tree.children[0]
+            expect(paragraph.children[1].url).toBe(url)
+            expect(paragraph.children.length).toBe(2)
+        }
+    })
+
+    it('cuts at unmatched ASCII square and curly brackets', () => {
+        for (const [input, kept, remainder] of [
+            ['https://example.com/path[后续', 'https://example.com/path', '[后续'],
+            ['https://example.com/path}后续', 'https://example.com/path', '}后续'],
+        ] as const) {
+            const tree = makeAutolink(input)
+            transform(tree)
+
+            const paragraph = tree.children[0]
+            expect(paragraph.children[1].url).toBe(kept)
+            expect(paragraph.children[2].value).toBe(remainder)
+        }
+    })
+
+    it('strips a trailing ASCII angle bracket', () => {
+        const tree = makeAutolink('https://example.com/path>')
+        transform(tree)
+
+        const paragraph = tree.children[0]
+        expect(paragraph.children[1].url).toBe('https://example.com/path')
+        expect(paragraph.children[2].value).toBe('>')
+    })
+
+    it('keeps balanced brackets such as IPv6 hosts', () => {
+        const tree = makeAutolink('http://[::1]:8080/')
+        transform(tree)
+
+        const paragraph = tree.children[0]
+        expect(paragraph.children[1].url).toBe('http://[::1]:8080/')
+        expect(paragraph.children.length).toBe(2)
+    })
+
+    it('cuts at fullwidth symbol variants', () => {
+        const tree = makeAutolink('https://example.com/path＃后续')
+        transform(tree)
+
+        const paragraph = tree.children[0]
+        expect(paragraph.children[1].url).toBe('https://example.com/path')
+        expect(paragraph.children[2].value).toBe('＃后续')
+    })
+
+    it('keeps raw CJK inside query parameters and fragments', () => {
+        for (const url of [
+            'https://example.com/search?q=abc中文',
+            'https://example.com/s?wd=北京&page=2',
+            'https://example.com/s?q=你好，世界',
+            'https://example.com/s?q=（北京）',
+            'https://example.com/doc#北京',
+        ]) {
+            const tree = makeAutolink(url)
+            transform(tree)
+
+            const paragraph = tree.children[0]
+            expect(paragraph.children[1].url).toBe(url)
+            expect(paragraph.children.length).toBe(2)
+        }
+    })
+
+    it('still strips sentence punctuation trailing a query URL', () => {
+        const tree = makeAutolink('https://example.com/s?q=1。')
+        transform(tree)
+
+        const paragraph = tree.children[0]
+        expect(paragraph.children[1].url).toBe('https://example.com/s?q=1')
+        expect(paragraph.children[2].value).toBe('。')
+    })
+
+    it('cuts CJK glued to the path before any query', () => {
+        const tree = makeAutolink('https://example.com/abc中文?q=1')
+        transform(tree)
+
+        const paragraph = tree.children[0]
+        expect(paragraph.children[1].url).toBe('https://example.com/abc')
+        expect(paragraph.children[2].value).toBe('中文?q=1')
+    })
+
+    it('cuts at a balanced ASCII pair whose contents are CJK', () => {
+        const tree = makeAutolink('https://example.com/path(说明)')
+        transform(tree)
+
+        const paragraph = tree.children[0]
+        expect(paragraph.children[1].url).toBe('https://example.com/path')
+        expect(paragraph.children[2].value).toBe('(说明)')
+    })
+
+    it('keeps balanced ASCII URL pairs and cuts prose glued after them', () => {
+        for (const [input, kept, remainder] of [
+            ['https://example.com/path(a)后续', 'https://example.com/path(a)', '后续'],
+            ['https://example.com/wiki/Foo_(bar)后续', 'https://example.com/wiki/Foo_(bar)', '后续'],
+        ] as const) {
+            const tree = makeAutolink(input)
+            transform(tree)
+
+            const paragraph = tree.children[0]
+            expect(paragraph.children[1].url).toBe(kept)
+            expect(paragraph.children[2].value).toBe(remainder)
+        }
+    })
+
+    it('keeps CJK inside query-value bracket pairs', () => {
+        const url = 'https://example.com/s?q=a(北京)'
+        const tree = makeAutolink(url)
+        transform(tree)
+
+        const paragraph = tree.children[0]
+        expect(paragraph.children[1].url).toBe(url)
+        expect(paragraph.children.length).toBe(2)
+    })
+
     it('does not modify explicit markdown links', () => {
         // Explicit markdown link: [click here](https://example.com/path）)
         // The link text differs from the URL, so it's not an autolink
