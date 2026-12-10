@@ -83,13 +83,34 @@ describe('remarkStripCjkAutolink', () => {
         expect(tree.children[0].children.length).toBe(2)
     })
 
-    it('does not strip fullwidth brackets/parens that may be part of the URL', () => {
+    it('strips an unmatched fullwidth closing paren', () => {
+        // Prose wraps the URL: 飞书文档（https://…）. The opener sits outside
+        // the link, so the closer must not stay inside the href.
         const tree = makeAutolink('https://example.com/路径）')
         transform(tree)
 
-        const link = tree.children[0].children[1]
-        expect(link.url).toBe('https://example.com/路径）')
-        expect(tree.children[0].children.length).toBe(2)
+        const paragraph = tree.children[0]
+        const link = paragraph.children[1]
+        expect(link.url).toBe('https://example.com/路径')
+        expect(paragraph.children[2].value).toBe('）')
+    })
+
+    it('cuts the link before a closing paren followed by prose', () => {
+        const tree = makeAutolink('https://example.com/doc）后续')
+        transform(tree)
+
+        const paragraph = tree.children[0]
+        expect(paragraph.children[1].url).toBe('https://example.com/doc')
+        expect(paragraph.children[2].value).toBe('）后续')
+    })
+
+    it('cuts the link before an unmatched ASCII close paren followed by prose', () => {
+        const tree = makeAutolink('https://example.com/doc)后续')
+        transform(tree)
+
+        const paragraph = tree.children[0]
+        expect(paragraph.children[1].url).toBe('https://example.com/doc')
+        expect(paragraph.children[2].value).toBe(')后续')
     })
 
     it('strips sentence-ending punctuation followed by closing bracket', () => {
