@@ -356,6 +356,62 @@ describe('computeSessionStats', () => {
         expect(stats.generationOutputTokens).toBe(50)
     })
 
+    it('reports the fastest and slowest measured step speed', () => {
+        const store = makeStore()
+        const session = makeSession(store)
+        store.messages.addMessage(session.id, userMessage('go'), undefined, null, 1_000)
+        store.messages.addMessage(session.id, assistantMessage({ id: 'msg-1', input: 100, output: 30 }), undefined, null, 2_000)
+        store.messages.addMessage(session.id, turnDurationMessage(4_000, 800, 30, {
+            perTurn: true,
+            apiDurationMs: 800
+        }), undefined, null, 2_100)
+        store.messages.addMessage(session.id, userMessage('more'), undefined, null, 3_000)
+        store.messages.addMessage(session.id, assistantMessage({ id: 'msg-2', input: 100, output: 20 }), undefined, null, 4_000)
+        store.messages.addMessage(session.id, turnDurationMessage(5_000, 4_000, 20, {
+            perTurn: true,
+            apiDurationMs: 4_800
+        }), undefined, null, 4_100)
+
+        const stats = computeSessionStats(store, session.id)
+
+        // 30 tokens in 800ms = 37.5 tok/s; 20 tokens in 4s = 5 tok/s.
+        expect(stats.generationSpeedMax).toBeCloseTo(37.5)
+        expect(stats.generationSpeedMin).toBeCloseTo(5)
+    })
+
+    it('bounds a per-turn row restored from the transcript by the round wall time', () => {
+        const store = makeStore()
+        const session = makeSession(store)
+        store.messages.addMessage(session.id, userMessage('go'), undefined, null, 1_000)
+        store.messages.addMessage(session.id, assistantMessage({ id: 'msg-1', input: 100, output: 40 }), undefined, null, 2_000)
+        // A resumed process reports the whole restored API clock as this
+        // turn's delta; the turn itself only ran for 10s.
+        store.messages.addMessage(session.id, turnDurationMessage(10_000, 27_730_081, 40, {
+            perTurn: true,
+            apiDurationMs: 27_730_081
+        }), undefined, null, 2_100)
+
+        const stats = computeSessionStats(store, session.id)
+
+        expect(stats.generationMs).toBe(10_000)
+        expect(stats.generationOutputTokens).toBe(40)
+        expect(stats.generationSpeedMax).toBeCloseTo(4)
+        expect(stats.generationSpeedMin).toBeCloseTo(4)
+    })
+
+    it('bounds a legacy cumulative carrier by the round wall time', () => {
+        const store = makeStore()
+        const session = makeSession(store)
+        store.messages.addMessage(session.id, userMessage('go'), undefined, null, 1_000)
+        store.messages.addMessage(session.id, assistantMessage({ id: 'msg-1', input: 100, output: 40 }), undefined, null, 2_000)
+        store.messages.addMessage(session.id, turnDurationMessage(10_000, 27_730_081, 40), undefined, null, 2_100)
+
+        const stats = computeSessionStats(store, session.id)
+
+        expect(stats.generationMs).toBe(10_000)
+        expect(stats.generationOutputTokens).toBe(40)
+    })
+
     it('times Codex requests from the last tool result and reports tool time', () => {
         const store = makeStore()
         const session = makeSession(store, 'codex', 'codex')
@@ -377,6 +433,9 @@ describe('computeSessionStats', () => {
         // snapshot (1.5s). Window 3: second prompt -> third snapshot (2s).
         expect(stats.generationMs).toBe(5_500)
         expect(stats.generationOutputTokens).toBe(35)
+        // Per-window speeds: 10/2s = 5, 15/1.5s = 10, 10/2s = 5 tok/s.
+        expect(stats.generationSpeedMax).toBeCloseTo(10)
+        expect(stats.generationSpeedMin).toBeCloseTo(5)
         // c1 ran from 3.5s to 4.5s.
         expect(stats.toolMs).toBe(1_000)
     })

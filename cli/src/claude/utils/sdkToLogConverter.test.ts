@@ -405,6 +405,28 @@ describe('SDKToLogConverter', () => {
             })
         })
 
+        it('bounds a resume-restored API clock by the turn wall', () => {
+            const sdkMessage: SDKResultMessage = {
+                type: 'result',
+                subtype: 'success',
+                num_turns: 1,
+                usage: { input_tokens: 100, output_tokens: 120 },
+                total_cost_usd: 0.05,
+                duration_ms: 5_000,
+                // A resumed process reports the whole restored session clock.
+                duration_api_ms: 27_730_081,
+                is_error: false,
+                session_id: 'result-session'
+            }
+
+            expect(summaryOf(converter.convert(sdkMessage))).toMatchObject({
+                generation_ms: 5_000,
+                generation_output_tokens: 120,
+                generation_ms_scope: 'turn',
+                api_duration_ms: 27_730_081
+            })
+        })
+
         it('does not carry an errored round\'s API time into the next rate', () => {
             const failed: SDKResultMessage = {
                 type: 'result',

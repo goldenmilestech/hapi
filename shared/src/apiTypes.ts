@@ -259,6 +259,13 @@ export type SessionStatsResponse = {
     totalTokens: number
     generationMs: number | null
     generationOutputTokens: number | null
+    /**
+     * Fastest/slowest measured per-step output speed in tok/s over exactly the
+     * steps that feed `generationMs`/`generationOutputTokens`. Null when no
+     * step carries timing.
+     */
+    generationSpeedMax: number | null
+    generationSpeedMin: number | null
     /** Wall-clock time spent inside tool calls; null when the log has no tool rows. */
     toolMs: number | null
     updatedAt: number

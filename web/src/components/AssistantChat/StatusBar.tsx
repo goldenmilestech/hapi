@@ -223,6 +223,13 @@ export function formatSessionStatsCounts(turns: number, steps: number, t: (key: 
         : t('misc.statsTurns', { turns })
 }
 
+/** Format a tok/s reading: ten and up whole, slower averages keep one decimal. */
+export function formatTokensPerSecond(value: number | null | undefined): string | null {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null
+    const rounded = value >= 10 ? String(Math.round(value)) : formatOneDecimal(value)
+    return `${rounded} tok/s`
+}
+
 /**
  * Average generation speed for the steps that carry timing. Ten tokens per
  * second and up are shown whole; slower averages keep one decimal.
@@ -233,10 +240,7 @@ export function formatSessionStatsSpeed(
 ): string | null {
     if (typeof generationMs !== 'number' || !Number.isSafeInteger(generationMs) || generationMs <= 0) return null
     if (typeof generationOutputTokens !== 'number' || !Number.isSafeInteger(generationOutputTokens) || generationOutputTokens <= 0) return null
-    const tokensPerSecond = generationOutputTokens / (generationMs / 1_000)
-    if (!Number.isFinite(tokensPerSecond) || tokensPerSecond <= 0) return null
-    const rounded = tokensPerSecond >= 10 ? String(Math.round(tokensPerSecond)) : formatOneDecimal(tokensPerSecond)
-    return `${rounded} tok/s`
+    return formatTokensPerSecond(generationOutputTokens / (generationMs / 1_000))
 }
 
 export function formatSessionStatsTokens(totalTokens: number): string | null {
@@ -400,7 +404,11 @@ export function StatusBar(props: {
         if (modelTime) rows.push({ label: t('misc.statsModelTime'), value: modelTime })
         const toolTime = formatSessionStatsDuration(stats.toolMs, t)
         if (toolTime) rows.push({ label: t('misc.statsToolTime'), value: toolTime })
-        if (sessionStatsSpeed) rows.push({ label: t('misc.statsTps'), value: sessionStatsSpeed })
+        if (sessionStatsSpeed) rows.push({ label: t('misc.statsAvgTps'), value: sessionStatsSpeed })
+        const maxSpeed = formatTokensPerSecond(stats.generationSpeedMax)
+        if (maxSpeed) rows.push({ label: t('misc.statsMaxTps'), value: maxSpeed })
+        const minSpeed = formatTokensPerSecond(stats.generationSpeedMin)
+        if (minSpeed) rows.push({ label: t('misc.statsMinTps'), value: minSpeed })
         return rows
     }, [props.sessionStats, sessionStatsSpeed, t])
     const sessionStatsTokenRows = useMemo(() => {
