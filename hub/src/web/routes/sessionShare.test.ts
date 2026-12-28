@@ -38,7 +38,9 @@ function setup() {
     app.post('/api/sessions/:id/share', (c) => c.json({ ok: true }))
     app.patch('/api/sessions/:id/share/:shareId', (c) => c.json({ ok: true }))
     app.post('/api/sessions/:id/share/:shareId/recover', (c) => c.json({ ok: true }))
+    app.get('/api/sessions/:id/codex-models', (c) => c.json({ ok: true }))
     app.get('/api/machines', (c) => c.json({ ok: true }))
+    app.get('/api/machines/:id/codex-models', (c) => c.json({ ok: true }))
 
     return { store, app }
 }
@@ -125,6 +127,28 @@ describe('session share authentication', () => {
             method: 'POST',
             headers
         })).status).toBe(403)
+    })
+
+    it('allows reading only the shared session codex model catalog', async () => {
+        const { store, app } = setup()
+        const shareToken = 'share-token-codex-models'
+        store.sessionShares.create({
+            sessionId: 'session-1',
+            namespace: 'default',
+            tokenHash: hashShareToken(shareToken),
+            mode: 'chat',
+            expiresAt: Date.now() + 60_000
+        })
+        const auth = await (await exchange(app, shareToken)).json() as { token: string }
+        const headers = { authorization: `Bearer ${auth.token}` }
+
+        expect((await app.request('/api/sessions/session-1/codex-models', { headers })).status).toBe(200)
+        expect((await app.request('/api/sessions/session-2/codex-models', { headers })).status).toBe(403)
+        expect((await app.request('/api/sessions/session-1/codex-models', {
+            method: 'POST',
+            headers
+        })).status).toBe(403)
+        expect((await app.request('/api/machines/machine-1/codex-models', { headers })).status).toBe(403)
     })
 
     it('only allows permission decisions in chat_approve mode', async () => {

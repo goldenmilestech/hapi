@@ -9,6 +9,8 @@ export function useCodexModels(args: {
     sessionId?: string | null
     machineId?: string | null
     preferSession?: boolean
+    /** Restrict discovery to the session-scoped catalog (share viewers). */
+    sessionOnly?: boolean
     enabled?: boolean
 }): {
     models: CodexModelSummary[]
@@ -16,8 +18,9 @@ export function useCodexModels(args: {
     error: string | null
 } {
     const { api, sessionId, machineId } = args
-    const enabled = Boolean(args.enabled && api && (sessionId || machineId))
-    const preferSession = Boolean(enabled && args.preferSession && sessionId)
+    const sessionOnly = args.sessionOnly === true
+    const enabled = Boolean(args.enabled && api && (sessionId || (machineId && !sessionOnly)))
+    const preferSession = Boolean(enabled && (args.preferSession || sessionOnly) && sessionId)
 
     const machineQuery = useQuery({
         queryKey: queryKeys.machineCodexModels(machineId ?? 'unknown'),
@@ -30,7 +33,7 @@ export function useCodexModels(args: {
             }
             throw new Error('Codex models target unavailable')
         },
-        enabled: Boolean(enabled && machineId && !preferSession),
+        enabled: Boolean(enabled && machineId && !preferSession && !sessionOnly),
         staleTime: 30_000,
         retry: false,
     })
@@ -39,6 +42,7 @@ export function useCodexModels(args: {
     // its live app-server; only missing RPC targets need the other route.
     const useLegacySessionFallback = Boolean(
         enabled
+        && !sessionOnly
         && sessionId
         && !preferSession
         && (!machineId || (
@@ -55,7 +59,7 @@ export function useCodexModels(args: {
             try {
                 return await api.getSessionCodexModels(sessionId)
             } catch (error) {
-                if (preferSession && machineId && error instanceof ApiError
+                if (preferSession && !sessionOnly && machineId && error instanceof ApiError
                     && error.code === RPC_TARGET_MISSING_ERROR_CODE) {
                     return await api.getMachineCodexModels(machineId)
                 }

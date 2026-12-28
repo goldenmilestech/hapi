@@ -42,6 +42,29 @@ describe('useCodexModels query scoping', () => {
         expect(getMachineCodexModels).not.toHaveBeenCalled()
     })
 
+    it('keeps share viewers on the session catalog and never probes the machine', async () => {
+        const getMachineCodexModels = vi.fn(async () => ({
+            success: true,
+            models: [{ id: 'machine-model', displayName: 'Machine Model', isDefault: true }]
+        }))
+        const getSessionCodexModels = vi.fn(async () => {
+            throw new ApiError('session RPC unavailable', 503, RPC_TARGET_MISSING_ERROR_CODE)
+        })
+        const api = { getMachineCodexModels, getSessionCodexModels } as unknown as ApiClient
+
+        const result = renderHook(() => useCodexModels({
+            api,
+            sessionId: 'session-1',
+            machineId: 'machine-1',
+            sessionOnly: true,
+            enabled: true
+        }), { wrapper: wrapper(createQueryClient()) })
+
+        await waitFor(() => expect(result.result.current.error).toBe('session RPC unavailable'))
+        expect(getSessionCodexModels).toHaveBeenCalledWith('session-1')
+        expect(getMachineCodexModels).not.toHaveBeenCalled()
+    })
+
     it('uses machine discovery when a shared session has no model RPC', async () => {
         const getSessionCodexModels = vi.fn(async () => {
             throw new ApiError('session RPC unavailable', 503, RPC_TARGET_MISSING_ERROR_CODE)

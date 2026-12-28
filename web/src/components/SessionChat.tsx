@@ -1212,6 +1212,9 @@ function SessionChatInner(props: SessionChatProps) {
         sessionId: props.session.id,
         machineId: props.session.metadata?.machineId ?? null,
         preferSession: props.session.metadata?.capabilities?.concurrentClients === true,
+        // Share tokens only grant access to the shared session, never the
+        // machine-wide catalog endpoint.
+        sessionOnly: Boolean(share),
         enabled: agentFlavor === 'codex' && props.session.active && !controlledByUser
     })
     const effectiveCodexServiceTier = agentFlavor === 'codex'
