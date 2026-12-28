@@ -85,6 +85,7 @@ function isShareRequestAllowed(
         { pattern: /^\/messages\/[^/]+\/steer$/, methods: ['POST'] },
         { pattern: /^\/slash-commands$/, methods: ['GET'] },
         { pattern: /^\/skills$/, methods: ['GET'] },
+        { pattern: /^\/codex-models$/, methods: ['GET'] },
         { pattern: /^\/cursor-chat-store$/, methods: ['GET'] },
         { pattern: /^\/read-state$/, methods: ['PUT'] },
         { pattern: /^\/upload$/, methods: ['POST'] },
